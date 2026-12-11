@@ -12,6 +12,9 @@ final class MenuBarController: NSObject {
 
     private(set) var isExpanded = false
     private var monitorTimer: Timer?
+    private var commandWatchTimer: Timer?
+    private var watchTicks = 0
+    private var overflowMisses = 0
     private var cursorLeftAt: Date?
 
     var onOpenSettings: (() -> Void)?
@@ -50,6 +53,7 @@ final class MenuBarController: NSObject {
             name: NSWorkspace.didActivateApplicationNotification, object: nil
         )
 
+        startCommandWatch()
         // Wait for the status bar to lay out before collapsing, otherwise positions are unknown.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.collapse()
@@ -72,6 +76,7 @@ final class MenuBarController: NSObject {
 
     func expand() {
         fitGeneration += 1
+        isFitting = false
         isExpanded = true
         separatorItem.length = NSStatusItem.variableLength
         separatorItem.button?.image = Self.dividerImage
@@ -85,6 +90,15 @@ final class MenuBarController: NSObject {
             expand()
             stopMonitoring()
             return
+        }
+        // Remember how far the separator's right edge is from the toggle (other icons may sit between them),
+        // so overflow can be detected while the separator is stretched.
+        if separatorItem.length == NSStatusItem.variableLength,
+           let sep = separatorItem.button?.window?.frame,
+           let toggle = toggleItem.button?.window?.frame {
+            let gap = toggle.minX - sep.maxX
+            if gap != anchorGap { lengthCache.removeAll() }
+            anchorGap = gap
         }
         isExpanded = false
         stopMonitoring()
@@ -102,9 +116,13 @@ final class MenuBarController: NSObject {
     // per app and cached.
 
     private var fitGeneration = 0
+    /// Distance between the expanded separator's right edge and the toggle.
+    private var anchorGap: CGFloat = 0
     private var lengthCache: [String: CGFloat] = [:]
     private let separatorPadding: CGFloat = 16
-    private let settleDelay: TimeInterval = 0.05
+    private let pollStep: TimeInterval = 0.025
+    private let fitTimeout: TimeInterval = 0.15
+    private var isFitting = false
 
     private var fitKey: String {
         let app = NSWorkspace.shared.menuBarOwningApplication?.bundleIdentifier ?? "?"
@@ -122,6 +140,7 @@ final class MenuBarController: NSObject {
 
     private func fitCollapsedLength() {
         fitGeneration += 1
+        isFitting = true
         let generation = fitGeneration
         let key = fitKey
         guard let toggleFrame = toggleItem.button?.window?.frame else {
@@ -129,60 +148,79 @@ final class MenuBarController: NSObject {
             return
         }
         let screenMinX = toggleItem.button?.window?.screen?.frame.minX ?? 0
-        let maxLength = max(40, toggleFrame.minX - screenMinX - separatorPadding)
+        let maxLength = max(40, toggleFrame.minX - anchorGap - screenMinX - separatorPadding)
 
         if let cached = lengthCache[key] {
             test(cached, generation: generation) { [weak self] fits in
                 guard let self else { return }
                 if fits {
+                    self.isFitting = false
                     self.debugLog("cache hit \(key)")
                 } else {
                     self.lengthCache[key] = nil
-                    self.search(lo: 0, hi: cached, key: key, generation: generation)
+                    self.search(lo: 0, hi: nil, maxLength: maxLength, key: key, generation: generation)
                 }
             }
             return
         }
-        search(lo: 0, hi: maxLength, key: key, generation: generation, tryHighFirst: true)
+        search(lo: 0, hi: nil, maxLength: maxLength, key: key, generation: generation)
     }
 
-    private func search(lo: CGFloat, hi: CGFloat, key: String, generation: Int, tryHighFirst: Bool = false) {
-        if hi - lo <= 8 {
+    /// Grows the length exponentially until it stops fitting, then bisects.
+    private func search(lo: CGFloat, hi: CGFloat?, maxLength: CGFloat, key: String, generation: Int) {
+        let upper = hi ?? maxLength
+        if upper - lo <= 8 || (hi == nil && lo >= maxLength) {
             // Keep a small safety margin below the largest length that fitted.
-            let length = max(lo - 8, 1)
+            let length = hi == nil ? lo : max(lo - 8, 1)
             separatorItem.length = length
+            isFitting = false
             if lo > 0 { lengthCache[key] = length }
             debugLog("fitted \(key) -> \(length)")
             return
         }
-        let candidate = tryHighFirst ? hi : ((lo + hi) / 2).rounded()
+        let candidate = hi == nil ? min(max(lo * 2, 64), maxLength) : ((lo + upper) / 2).rounded()
         test(candidate, generation: generation) { [weak self] fits in
             guard let self else { return }
             if fits {
-                self.search(lo: candidate, hi: tryHighFirst ? candidate : hi, key: key, generation: generation)
+                self.search(lo: candidate, hi: hi, maxLength: maxLength, key: key, generation: generation)
             } else {
-                self.search(lo: lo, hi: candidate, key: key, generation: generation)
+                self.search(lo: lo, hi: candidate, maxLength: maxLength, key: key, generation: generation)
             }
         }
     }
 
-    /// Sets the length and reports whether the separator is still laid out next to the toggle.
-    private func test(_ length: CGFloat, generation: Int, attempt: Int = 0, completion: @escaping (Bool) -> Void) {
-        if attempt == 0 { separatorItem.length = length }
-        DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay) { [weak self] in
-            guard let self, generation == self.fitGeneration, !self.isExpanded else { return }
-            guard let sep = self.separatorItem.button?.window?.frame,
-                  let toggle = self.toggleItem.button?.window?.frame else { return completion(false) }
-            let laidOut = sep.width >= length - 1 && sep.width <= length + 40
-            if !laidOut && attempt < 6 {
-                return self.test(length, generation: generation, attempt: attempt + 1, completion: completion)
+    /// Sets the length and reports whether the separator got laid out in place (its right edge unchanged).
+    /// A fitting separator settles within ~100 ms; an overflowing one keeps a stale frame.
+    private func test(_ length: CGFloat, generation: Int, completion: @escaping (Bool) -> Void) {
+        let previousMinX = separatorItem.length == length ? nil : separatorItem.button?.window?.frame.minX
+        separatorItem.length = length
+        let deadline = Date().addingTimeInterval(fitTimeout)
+        func poll() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + pollStep) { [weak self] in
+                guard let self, generation == self.fitGeneration, !self.isExpanded else { return }
+                if self.isLaidOut(length, previousMinX: previousMinX) {
+                    self.debugLog("test \(length) fits")
+                    return completion(true)
+                }
+                if Date() >= deadline {
+                    self.debugLog("test \(length) overflows")
+                    return completion(false)
+                }
+                poll()
             }
-            // A fitting separator sits a few points left of the toggle; when it overflows,
-            // the system leaves a stale or clamped frame that touches or passes the toggle.
-            let fits = laidOut && sep.maxX <= toggle.minX - 4
-            self.debugLog("test \(length) attempt=\(attempt) fits=\(fits)")
-            completion(fits)
         }
+        poll()
+    }
+
+    private func isLaidOut(_ length: CGFloat, previousMinX: CGFloat?) -> Bool {
+        guard let sep = separatorItem.button?.window?.frame,
+              let toggle = toggleItem.button?.window?.frame else { return false }
+        // When the length changes, a laid-out separator grows to the left, so its left edge must move.
+        if let previousMinX, abs(sep.minX - previousMinX) < 0.5 { return false }
+        // A fixed-length item may end up to 8 pt further from its neighbour than a variable one.
+        let expectedMaxX = toggle.minX - anchorGap
+        return sep.width >= length - 1 && sep.width <= length + 40
+            && sep.maxX >= expectedMaxX - 10 && sep.maxX <= expectedMaxX + 1
     }
 
     private var separatorIsLeftOfToggle: Bool {
@@ -209,10 +247,43 @@ final class MenuBarController: NSObject {
         cursorLeftAt = nil
     }
 
+    /// While collapsed, holding ⌘ with the cursor in the menu bar reveals the divider,
+    /// so icons can be ⌘-dragged to the correct side of it.
+    /// Also re-checks from time to time that the stretched separator still fits:
+    /// other items (e.g. the clock) change width and may push it into overflow.
+    private func startCommandWatch() {
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isExpanded else { return }
+                if NSEvent.modifierFlags.contains(.command), Self.isInMenuBar(NSEvent.mouseLocation) {
+                    self.expand()
+                    return
+                }
+                self.watchTicks += 1
+                guard self.watchTicks % 10 == 0, !self.isFitting else { return }
+                // Require two failed checks in a row: right after a length change the frame may be stale.
+                if self.isLaidOut(self.separatorItem.length, previousMinX: nil) {
+                    self.overflowMisses = 0
+                    return
+                }
+                self.overflowMisses += 1
+                if self.overflowMisses >= 2 {
+                    self.overflowMisses = 0
+                    self.debugLog("separator overflowed, refitting")
+                    self.lengthCache[self.fitKey] = nil
+                    self.fitCollapsedLength()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        commandWatchTimer = timer
+    }
+
     private func tick() {
         guard isExpanded else { return stopMonitoring() }
         let mouse = NSEvent.mouseLocation
-        if Self.isInMenuBar(mouse) || Self.isOverMenuOrPopup(mouse) {
+        let isDragging = NSEvent.pressedMouseButtons & 1 != 0 && NSEvent.modifierFlags.contains(.command)
+        if isDragging || Self.isInMenuBar(mouse) || Self.isOverMenuOrPopup(mouse) {
             cursorLeftAt = nil
             return
         }

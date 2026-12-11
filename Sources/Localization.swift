@@ -44,7 +44,7 @@ enum L {
             "settings.checkNow": "Check Now",
             "settings.install": "Install Update",
             "settings.howto": "How to use",
-            "settings.howtoText": "Hold ⌘ and drag menu bar icons to the left of the │ divider — they will be hidden. Click the Toolbar Hider icon to show them; move the cursor away from the menu bar and they hide again. Right-click the icon to open the menu.",
+            "settings.howtoText": "Hold ⌘ over the menu bar — the │ divider appears. ⌘-drag icons to the left of it — they will be hidden. Click the Toolbar Hider icon to show them; move the cursor away from the menu bar and they hide again. Right-click the icon to open the menu.",
 
             "update.checking": "Checking…",
             "update.upToDate": "You're up to date.",
@@ -88,7 +88,7 @@ enum L {
             "settings.checkNow": "Проверить",
             "settings.install": "Установить обновление",
             "settings.howto": "Как пользоваться",
-            "settings.howtoText": "Зажмите ⌘ и перетащите иконки в строке меню левее разделителя │ — они скроются. Нажмите на иконку Toolbar Hider, чтобы показать их; уведите курсор из строки меню — они снова скроются. Правый клик по иконке открывает меню.",
+            "settings.howtoText": "Зажмите ⌘ над строкой меню — появится разделитель │. Перетащите иконки с ⌘ левее него — они скроются. Нажмите на иконку Toolbar Hider, чтобы показать их; уведите курсор из строки меню — они снова скроются. Правый клик по иконке открывает меню.",
 
             "update.checking": "Проверка…",
             "update.upToDate": "Установлена последняя версия.",
