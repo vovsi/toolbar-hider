@@ -11,7 +11,9 @@ struct ShellResult {
 }
 
 enum Shell {
-    static func run(_ executable: String, _ args: [String], cwd: URL? = nil) async -> ShellResult {
+    static func run(
+        _ executable: String, _ args: [String], cwd: URL? = nil, env extra: [String: String] = [:]
+    ) async -> ShellResult {
         await Task.detached {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
@@ -20,6 +22,7 @@ enum Shell {
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
             env["GIT_TERMINAL_PROMPT"] = "0"
+            env.merge(extra) { _, new in new }
             process.environment = env
             let pipe = Pipe()
             process.standardOutput = pipe
@@ -58,6 +61,7 @@ final class Updater: ObservableObject {
     let version: String
     let currentSHA: String
     let repoURL: String
+    private let signIdentity: String
     private let branch = "main"
     private var periodicTimer: Timer?
 
@@ -88,6 +92,7 @@ final class Updater: ObservableObject {
         version = info["CFBundleShortVersionString"] as? String ?? "0.0.0"
         currentSHA = info["THCommitSHA"] as? String ?? "unknown"
         repoURL = info["THRepoURL"] as? String ?? "https://github.com/vovsi/toolbar-hider.git"
+        signIdentity = info["THSignIdentity"] as? String ?? "-"
     }
 
     func startPeriodicChecks() {
@@ -170,7 +175,10 @@ final class Updater: ObservableObject {
         guard result.ok else { return fail(result) }
 
         state = .updating(.build)
-        result = await Shell.run("/bin/bash", [source.appendingPathComponent("build.sh").path], cwd: source)
+        result = await Shell.run(
+            "/bin/bash", [source.appendingPathComponent("build.sh").path], cwd: source,
+            env: ["TH_SIGN_IDENTITY": signIdentity]
+        )
         guard result.ok else { return fail(result) }
 
         let newApp = source.appendingPathComponent("build/Toolbar Hider.app")

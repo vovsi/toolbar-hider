@@ -74,14 +74,31 @@ final class MenuBarController: NSObject {
         handle.closeFile()
     }
 
-    func expand() {
+    /// - Parameter fromSystem: the user opened the system overflow ("«") themselves.
+    func expand(fromSystem: Bool = false) {
         fitGeneration += 1
         isFitting = false
         isExpanded = true
+        systemExpanded = fromSystem
         separatorItem.length = NSStatusItem.variableLength
         separatorItem.button?.image = Self.dividerImage
         updateToggleImage()
         startMonitoring()
+        guard !fromSystem else { return }
+
+        let overflow = OverflowIndicator.shared
+        guard overflow.isTrusted else {
+            AppSettings.shared.askForAccessibilityOnce()
+            return
+        }
+        // Icons that still don't fit stay in the system overflow: open it so they show up in place of the app menus.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, self.isExpanded, !self.systemExpanded else { return }
+            if overflow.state == .absent { overflow.findNow() }
+            if overflow.state == .collapsed, overflow.press() {
+                self.systemExpanded = true
+            }
+        }
     }
 
     func collapse() {
@@ -104,7 +121,20 @@ final class MenuBarController: NSObject {
         stopMonitoring()
         separatorItem.button?.image = nil
         updateToggleImage()
-        fitCollapsedLength()
+
+        let overflow = OverflowIndicator.shared
+        systemExpanded = false
+        if overflow.state == .expanded, overflow.press() {
+            // Let the menu bar settle back before measuring free space.
+            fitGeneration += 1
+            let generation = fitGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self, !self.isExpanded, generation == self.fitGeneration else { return }
+                self.fitCollapsedLength()
+            }
+        } else {
+            fitCollapsedLength()
+        }
     }
 
     // MARK: - Collapsed length fitting
@@ -116,6 +146,8 @@ final class MenuBarController: NSObject {
     // per app and cached.
 
     private var fitGeneration = 0
+    /// The system overflow ("«") is open while we are expanded.
+    private var systemExpanded = false
     /// Distance between the expanded separator's right edge and the toggle.
     private var anchorGap: CGFloat = 0
     private var lengthCache: [String: CGFloat] = [:]
@@ -259,6 +291,11 @@ final class MenuBarController: NSObject {
                     self.expand()
                     return
                 }
+                // The user clicked the system "«": shrink the separator so hidden icons show instead of empty space.
+                if OverflowIndicator.shared.state == .expanded {
+                    self.expand(fromSystem: true)
+                    return
+                }
                 self.watchTicks += 1
                 guard self.watchTicks % 10 == 0, !self.isFitting else { return }
                 // Require two failed checks in a row: right after a length change the frame may be stale.
@@ -281,6 +318,15 @@ final class MenuBarController: NSObject {
 
     private func tick() {
         guard isExpanded else { return stopMonitoring() }
+        switch OverflowIndicator.shared.state {
+        case .expanded:
+            systemExpanded = true
+        case .collapsed where systemExpanded:
+            // The user closed the system overflow ("»") themselves.
+            return collapse()
+        default:
+            break
+        }
         let mouse = NSEvent.mouseLocation
         let isDragging = NSEvent.pressedMouseButtons & 1 != 0 && NSEvent.modifierFlags.contains(.command)
         if isDragging || Self.isInMenuBar(mouse) || Self.isOverMenuOrPopup(mouse) {

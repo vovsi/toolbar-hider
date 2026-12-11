@@ -14,6 +14,8 @@ BUILD_NUMBER=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 # Strip credentials if the remote URL contains any.
 REPO_URL=$(git remote get-url origin 2>/dev/null | sed -E 's#(https?://)[^@/]*@#\1#' || true)
 REPO_URL=${REPO_URL:-https://github.com/vovsi/toolbar-hider.git}
+# A stable signing identity keeps the Accessibility permission across rebuilds; "-" means ad-hoc.
+SIGN_IDENTITY=${TH_SIGN_IDENTITY:--}
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -46,9 +48,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>THCommitSHA</key><string>$SHA</string>
     <key>THRepoURL</key><string>$REPO_URL</string>
+    <key>THSignIdentity</key><string>$SIGN_IDENTITY</string>
 </dict>
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1
-echo "Built $APP ($VERSION, ${SHA:0:7})"
+if ! codesign --force --deep --sign "$SIGN_IDENTITY" "$APP" >/dev/null 2>&1; then
+    echo "warning: signing with \"$SIGN_IDENTITY\" failed, falling back to ad-hoc" >&2
+    codesign --force --deep --sign - "$APP" >/dev/null 2>&1
+fi
+echo "Built $APP ($VERSION, ${SHA:0:7}, signed: $SIGN_IDENTITY)"

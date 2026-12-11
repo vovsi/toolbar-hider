@@ -41,6 +41,25 @@ struct SettingsView: View {
                 }
             }
 
+            Section(L.t("settings.accessibility")) {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    let trusted = OverflowIndicator.shared.isTrusted
+                    HStack {
+                        Image(systemName: trusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(trusted ? .green : .orange)
+                        Text(L.t(trusted ? "settings.accessibilityGranted" : "settings.accessibilityMissing"))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if !trusted {
+                            Button(L.t("settings.accessibilityGrant")) {
+                                OverflowIndicator.shared.requestAccess()
+                            }
+                        }
+                    }
+                }
+            }
+
             Section(L.t("settings.updates")) {
                 Toggle(L.t("settings.autoCheck"), isOn: $settings.autoCheckUpdates)
                 HStack {

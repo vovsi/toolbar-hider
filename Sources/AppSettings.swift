@@ -11,6 +11,7 @@ final class AppSettings: ObservableObject {
         static let autoHideDelay = "autoHideDelay"
         static let didOnboard = "didOnboard"
         static let lastPromptedSHA = "lastPromptedSHA"
+        static let didAskAccessibility = "didAskAccessibility"
     }
 
     private let defaults = UserDefaults.standard
@@ -41,6 +42,13 @@ final class AppSettings: ObservableObject {
     var lastPromptedSHA: String? {
         get { defaults.string(forKey: Key.lastPromptedSHA) }
         set { defaults.set(newValue, forKey: Key.lastPromptedSHA) }
+    }
+
+    /// Shows the Accessibility prompt the first time it's needed.
+    func askForAccessibilityOnce() {
+        guard !defaults.bool(forKey: Key.didAskAccessibility) else { return }
+        defaults.set(true, forKey: Key.didAskAccessibility)
+        OverflowIndicator.shared.requestAccess()
     }
 
     var launchAtLogin: Bool {

@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Set TH_SIGN_IDENTITY to a code signing identity to keep the Accessibility permission across updates.
 ./build.sh
 
 DEST_DIR="/Applications"
